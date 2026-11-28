@@ -6,7 +6,8 @@ import { thumbnail } from "../thumbs";
 import { Player } from "./Player";
 
 /** Show mapped excerpts and optional video playback alongside the notes. */
-export function Sidebar() {
+/** Render the selected section and its lecture excerpts. */
+export function Sidebar({ annotationSlot }: { annotationSlot: (element: HTMLSpanElement | null) => void }) {
   const d = data.value!;
   const q = query.value;
   const segs = segments.value;
@@ -67,6 +68,7 @@ export function Sidebar() {
         }} />
       <header>
         <div class="heading">{heading}</div>
+        <span class="annotation-slot" ref={annotationSlot} />
         {hasVideo && (
           <button class="excerpt-toggle" type="button" aria-controls={videoId} aria-expanded={videoOpen}
             aria-label={videoOpen ? "Collapse video" : "Expand video"}

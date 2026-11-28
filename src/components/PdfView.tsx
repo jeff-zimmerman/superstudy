@@ -1,16 +1,86 @@
-import { useEffect, useRef, useState } from "preact/hooks";
+import type { ComponentChildren } from "preact";
+import { createPortal } from "preact/compat";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import * as pdfjs from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import type { Doc } from "../db";
 import { data, highlighted, query, scrollTarget, selectSection } from "../store";
+import { loadAnnotations, writeAnnotation, type Annotation, type NoteAnchor } from "../annotations";
+import { AnnotationRail, NoteIcon } from "./AnnotationRail";
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
-/** Render a PDF and scroll to requested section overlays. */
-export function PdfView({ doc }: { doc: Doc }) {
+interface AnnotationMenu {
+  anchor: NoteAnchor;
+  trigger: HTMLButtonElement;
+  x: number;
+  y: number;
+}
+
+/** Render a PDF with section navigation and locally stored annotations. */
+export function PdfView({ doc, courseId, annotationSlot }: {
+  doc: Doc;
+  courseId: string;
+  annotationSlot: HTMLSpanElement | null;
+}) {
   const [pdf, setPdf] = useState<pdfjs.PDFDocumentProxy | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
+  const [notes, setNotes] = useState<Map<string, Annotation> | null>(null);
+  const [noteError, setNoteError] = useState(false);
+  const [menu, setMenu] = useState<AnnotationMenu | null>(null);
+  const [editor, setEditor] = useState<Annotation | null>(null);
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const editorTrigger = useRef<HTMLButtonElement>(null);
+  const clickedAnchor = useRef<NoteAnchor | null>(null);
+  const docData = data.value;
+  const selection = query.value;
+  const selectedId = selection?.kind === "section" ? selection.sectionId : null;
+
+  useEffect(() => {
+    let cancelled = false;
+    loadAnnotations(courseId, doc.pdf_key).then(
+      (records) => {
+        if (!cancelled) setNotes(new Map(records.map((record) => [record.id, record])));
+      },
+      () => { if (!cancelled) setNoteError(true); },
+    );
+    return () => { cancelled = true; };
+  }, [courseId, doc.pdf_key]);
+
+  useLayoutEffect(() => {
+    if (!menu) return;
+    menuButton.current?.focus({ preventScroll: true });
+    const dismiss = (event: PointerEvent) => {
+      if (event.target !== menuButton.current) setMenu(null);
+    };
+    document.addEventListener("pointerdown", dismiss);
+    return () => document.removeEventListener("pointerdown", dismiss);
+  }, [menu]);
+
+  function openEditor(anchor: NoteAnchor, trigger: HTMLButtonElement) {
+    if (!notes || editor) return;
+    editorTrigger.current = trigger;
+    setMenu(null);
+    const id = crypto.getRandomValues(new Uint32Array(4)).join("-");
+    setEditor({ ...anchor, id, courseId, documentKey: doc.pdf_key, text: "" });
+  }
+
+  function closeDraft(restoreFocus: boolean) {
+    setEditor(null);
+    if (restoreFocus) requestAnimationFrame(() => editorTrigger.current?.focus({ preventScroll: true }));
+  }
+
+  async function saveNote(note: Annotation, remove: boolean) {
+    await writeAnnotation(note, remove);
+    setNotes((current) => {
+      const updated = new Map(current);
+      if (remove) updated.delete(note.id);
+      else updated.set(note.id, note);
+      return updated;
+    });
+    if (editor?.id === note.id) closeDraft(false);
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -33,15 +103,83 @@ export function PdfView({ doc }: { doc: Doc }) {
     scrollTarget.value = null;
   }, [target, doc.id]);
 
+  // Search selection has no pointer anchor, so use the first region of that section.
+  let selectedAnchor: NoteAnchor | null = null;
+  if (selectedId !== null && docData?.sections.get(selectedId)?.doc_id === doc.id) {
+    if (clickedAnchor.current?.sectionId === selectedId) {
+      selectedAnchor = clickedAnchor.current;
+    } else {
+      for (let page = 0; page < doc.pages.length; page++) {
+        const region = docData.regionsByDocPage.get(`${doc.id}:${page}`)?.find((r) => r.section_id === selectedId);
+        if (!region) continue;
+        selectedAnchor = { sectionId: selectedId, page, y: region.y0 };
+        break;
+      }
+    }
+  }
+
+  const byPage = new Map<number, Annotation[]>();
+  for (const note of notes?.values() ?? []) {
+    if (!docData?.sections.has(note.sectionId)) continue;
+    if (!byPage.has(note.page)) byPage.set(note.page, []);
+    byPage.get(note.page)!.push(note);
+  }
+
+  if (editor) {
+    if (!byPage.has(editor.page)) byPage.set(editor.page, []);
+    byPage.get(editor.page)!.push(editor);
+  }
+
   if (err) return <div class="pdf-error">Couldn't load {doc.title}: {err}</div>;
   return (
     <div class="pdf" ref={root}>
-      {doc.pages.map((p, i) => <Page key={i} doc={doc} index={i} pdf={pdf} w={p.w} h={p.h} />)}
+      {noteError && <div class="annotation-error" role="status">Personal notes are unavailable in this browser.</div>}
+      {doc.pages.map((p, i) => (
+        <Page key={i} doc={doc} index={i} pdf={pdf} w={p.w} h={p.h}
+          onSelect={(anchor) => { clickedAnchor.current = anchor; selectSection(anchor.sectionId); }}
+          onMenu={notes && !editor ? (next) => {
+            setMenu(next);
+            return true;
+          } : null}>
+          {byPage.has(i) && <AnnotationRail notes={byPage.get(i)!} height={p.h}
+            draftId={editor?.id} save={saveNote} closeDraft={closeDraft} />}
+        </Page>
+      ))}
+      {annotationSlot && selectedAnchor && createPortal(
+        <button class="excerpt-toggle" type="button" disabled={!notes || !!editor}
+          aria-label="Add note" title="Add note"
+          onClick={(event) => openEditor(selectedAnchor, event.currentTarget)}>
+          <NoteIcon add />
+        </button>, annotationSlot)}
+      {menu && (
+        <div class="annotation-menu" style={{ "--menu-x": `${menu.x}px`, "--menu-y": `${menu.y}px` }}>
+          <button type="button" ref={menuButton}
+            onBlur={() => setMenu(null)}
+            onKeyDown={(event) => {
+              if (event.key !== "Escape") return;
+              event.preventDefault();
+              setMenu(null);
+              menu.trigger.focus({ preventScroll: true });
+            }}
+            onClick={() => openEditor(menu.anchor, menu.trigger)}>
+            Add note
+          </button>
+        </div>
+      )}
     </div>
   );
 }
 
-function Page({ doc, index, pdf, w, h }: { doc: Doc; index: number; pdf: pdfjs.PDFDocumentProxy | null; w: number; h: number }) {
+function Page({ doc, index, pdf, w, h, children, onSelect, onMenu }: {
+  doc: Doc;
+  index: number;
+  pdf: pdfjs.PDFDocumentProxy | null;
+  w: number;
+  h: number;
+  children: ComponentChildren;
+  onSelect: (anchor: NoteAnchor) => void;
+  onMenu: ((menu: AnnotationMenu) => boolean) | null;
+}) {
   const box = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const [visible, setVisible] = useState(false);
@@ -78,9 +216,10 @@ function Page({ doc, index, pdf, w, h }: { doc: Doc; index: number; pdf: pdfjs.P
   const selected = q?.kind === "section" ? q.sectionId : null;
 
   return (
-    <div class="page" ref={box} style={{ aspectRatio: `${w} / ${h}` }}>
+    <div class="page" data-page={index} ref={box} style={{ aspectRatio: `${w} / ${h}` }}>
       <canvas ref={canvas} />
       {regions.map((r) => {
+        const anchor = { sectionId: r.section_id, page: index, y: r.y0 };
         const sec = data.value!.sections.get(r.section_id)!;
         const cls = ["overlay",
           sec.title.startsWith("Equation (") && "equation",
@@ -96,10 +235,29 @@ function Page({ doc, index, pdf, w, h }: { doc: Doc; index: number; pdf: pdfjs.P
               left: `${(100 * r.x0) / w}%`, top: `${(100 * r.y0) / h}%`,
               width: `${(100 * (r.x1 - r.x0)) / w}%`, height: `${(100 * (r.y1 - r.y0)) / h}%`,
             }}
-            onClick={() => selectSection(r.section_id)}
+            type="button"
+            onClick={() => onSelect(anchor)}
+            onContextMenu={(event) => {
+              if (!onMenu) return;
+              const bounds = event.currentTarget.getBoundingClientRect();
+              const fraction = (event.clientY - bounds.top) / bounds.height;
+              const y = event.clientY ? r.y0 + Math.min(1, Math.max(0, fraction)) * (r.y1 - r.y0) : r.y0;
+              if (onMenu({
+                anchor: { ...anchor, y }, trigger: event.currentTarget,
+                x: event.clientX || bounds.left, y: event.clientY || Math.max(bounds.top, 8),
+              })) event.preventDefault();
+            }}
+            onKeyDown={(event) => {
+              if (!onMenu || (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10"))) return;
+              const bounds = event.currentTarget.getBoundingClientRect();
+              if (onMenu({ anchor, trigger: event.currentTarget, x: bounds.left, y: Math.max(bounds.top, 8) })) {
+                event.preventDefault();
+              }
+            }}
           />
         );
       })}
+      {children}
     </div>
   );
 }

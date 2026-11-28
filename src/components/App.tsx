@@ -8,6 +8,7 @@ import { Sidebar } from "./Sidebar";
 import { CourseDrawer, Welcome } from "./Courses";
 
 export function App() {
+  const [annotationSlot, setAnnotationSlot] = useState<HTMLSpanElement | null>(null);
   useEffect(() => { loadCourses(); }, []);
 
   if (coursesError.value) return <div class="fatal">Couldn't load the course list: {coursesError.value}</div>;
@@ -53,9 +54,9 @@ export function App() {
             <button onClick={() => openCourse(null)}>Back to courses</button>
           </div>
         )}
-        {doc && <PdfView key={`${course?.id}:${doc.id}`} doc={doc} />}
+        {doc && course && <PdfView key={`${course.id}:${doc.id}`} doc={doc} courseId={course.id} annotationSlot={annotationSlot} />}
       </main>
-      {d && <Sidebar />}
+      {d && <Sidebar annotationSlot={setAnnotationSlot} />}
       <CourseDrawer />
     </div>
   );

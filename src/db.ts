@@ -4,7 +4,7 @@ import initSqlJs from "sql.js";
 import wasmUrl from "sql.js/dist/sql-wasm.wasm?url";
 import type { Course } from "./courses";
 
-export interface Doc { id: number; title: string; pdf_url: string; pages: { w: number; h: number }[] }
+export interface Doc { id: number; title: string; pdf_key: string; pdf_url: string; pages: { w: number; h: number }[] }
 export interface Section { id: number; doc_id: number; parent_id: number | null; level: number; ord: number; title: string; number: string; text: string; children: number[] }
 export interface Region { section_id: number; page: number; x0: number; y0: number; x1: number; y1: number }
 interface LectureRow { id: number; ord: number; title: string; video_dir: string | null; screen_count: 0 | 1 | 2; vtt_url: string; duration: number }
@@ -65,6 +65,7 @@ export async function loadData(course: Course): Promise<Data> {
 
   const docs = rows<any>(db, "SELECT id, title, pdf_url FROM docs ORDER BY ord").map((d) => ({
     ...d,
+    pdf_key: d.pdf_url,
     pdf_url: resolveUrl(d.pdf_url),
     pages: rows<any>(db, `SELECT width w, height h FROM pages WHERE doc_id=${d.id} ORDER BY page`),
   })) as Doc[];
