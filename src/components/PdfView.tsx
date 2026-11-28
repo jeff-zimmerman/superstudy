@@ -232,8 +232,9 @@ function Page({ doc, index, pdf, w, h, children, onSelect, onMenu }: {
             data-section={r.section_id}
             title={`${sec.number} ${sec.title}`}
             style={{
-              left: `${(100 * r.x0) / w}%`, top: `${(100 * r.y0) / h}%`,
-              width: `${(100 * (r.x1 - r.x0)) / w}%`, height: `${(100 * (r.y1 - r.y0)) / h}%`,
+              // Extend the overlay past the text so the inset highlight sits in the margin.
+              left: `calc(${(100 * r.x0) / w}% - 5px)`, top: `${(100 * r.y0) / h}%`,
+              width: `calc(${(100 * (r.x1 - r.x0)) / w}% + 10px)`, height: `${(100 * (r.y1 - r.y0)) / h}%`,
             }}
             type="button"
             onClick={() => onSelect(anchor)}
