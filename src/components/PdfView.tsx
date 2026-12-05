@@ -10,6 +10,8 @@ import { AnnotationRail, NoteIcon } from "./AnnotationRail";
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
+const zoomLevels = [100, 125, 150, 175, 200, 250, 300];
+
 interface AnnotationMenu {
   anchor: NoteAnchor;
   trigger: HTMLButtonElement;
@@ -26,6 +28,10 @@ export function PdfView({ doc, courseId, annotationSlot }: {
   const [pdf, setPdf] = useState<pdfjs.PDFDocumentProxy | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
+  const toolbar = useRef<HTMLDivElement>(null);
+  const [zoomIndex, setZoomIndex] = useState(0);
+  const [fitWidth, setFitWidth] = useState(0);
+  const zoomAnchor = useRef<{ page: HTMLElement; x: number; y: number; viewX: number; viewY: number } | null>(null);
   const [notes, setNotes] = useState<Map<string, Annotation> | null>(null);
   const [noteError, setNoteError] = useState(false);
   const [menu, setMenu] = useState<AnnotationMenu | null>(null);
@@ -36,6 +42,44 @@ export function PdfView({ doc, courseId, annotationSlot }: {
   const docData = data.value;
   const selection = query.value;
   const selectedId = selection?.kind === "section" ? selection.sectionId : null;
+  const zoom = zoomLevels[zoomIndex];
+
+  useLayoutEffect(() => {
+    if (err || !root.current) return;
+    const observer = new ResizeObserver(([entry]) => setFitWidth(entry.contentRect.width));
+    observer.observe(root.current);
+    return () => observer.disconnect();
+  }, [err]);
+
+  /** Keep the document point just below the controls in view when zoom changes. */
+  function changeZoom(nextIndex: number) {
+    const scroller = root.current?.closest("main");
+    if (!scroller || !toolbar.current || nextIndex === zoomIndex) return;
+    const viewX = scroller.getBoundingClientRect().left + scroller.clientWidth / 2;
+    const viewY = toolbar.current.getBoundingClientRect().bottom + 12;
+    for (const page of root.current!.querySelectorAll<HTMLElement>(".page")) {
+      const rect = page.getBoundingClientRect();
+      if (rect.bottom <= viewY || !rect.width || !rect.height) continue;
+      zoomAnchor.current = {
+        page, viewX, viewY,
+        x: (viewX - rect.left) / rect.width,
+        y: (viewY - rect.top) / rect.height,
+      };
+      break;
+    }
+    setMenu(null);
+    setZoomIndex(nextIndex);
+  }
+
+  useLayoutEffect(() => {
+    const anchor = zoomAnchor.current;
+    zoomAnchor.current = null;
+    const scroller = root.current?.closest("main");
+    if (!anchor || !scroller) return;
+    const rect = anchor.page.getBoundingClientRect();
+    scroller.scrollLeft += rect.left + anchor.x * rect.width - anchor.viewX;
+    scroller.scrollTop += rect.top + anchor.y * rect.height - anchor.viewY;
+  }, [zoom]);
 
   useEffect(() => {
     let cancelled = false;
@@ -132,50 +176,61 @@ export function PdfView({ doc, courseId, annotationSlot }: {
 
   if (err) return <div class="pdf-error">Couldn't load {doc.title}: {err}</div>;
   return (
-    <div class="pdf" ref={root}>
-      {noteError && <div class="annotation-error" role="status">Personal notes are unavailable in this browser.</div>}
-      {doc.pages.map((p, i) => (
-        <Page key={i} doc={doc} index={i} pdf={pdf} w={p.w} h={p.h}
-          onSelect={(anchor) => { clickedAnchor.current = anchor; selectSection(anchor.sectionId); }}
-          onMenu={notes && !editor ? (next) => {
-            setMenu(next);
-            return true;
-          } : null}>
-          {byPage.has(i) && <AnnotationRail notes={byPage.get(i)!} height={p.h}
-            draftId={editor?.id} save={saveNote} closeDraft={closeDraft} />}
-        </Page>
-      ))}
-      {annotationSlot && selectedAnchor && createPortal(
-        <button class="excerpt-toggle" type="button" disabled={!notes || !!editor}
-          aria-label="Add note" title="Add note"
-          onClick={(event) => openEditor(selectedAnchor, event.currentTarget)}>
-          <NoteIcon add />
-        </button>, annotationSlot)}
-      {menu && (
-        <div class="annotation-menu" style={{ "--menu-x": `${menu.x}px`, "--menu-y": `${menu.y}px` }}>
-          <button type="button" ref={menuButton}
-            onBlur={() => setMenu(null)}
-            onKeyDown={(event) => {
-              if (event.key !== "Escape") return;
-              event.preventDefault();
-              setMenu(null);
-              menu.trigger.focus({ preventScroll: true });
-            }}
-            onClick={() => openEditor(menu.anchor, menu.trigger)}>
-            Add note
-          </button>
-        </div>
-      )}
-    </div>
+    <>
+      <div class="pdf-zoom" ref={toolbar} role="group" aria-label="PDF zoom">
+        <button class="icon-btn" type="button" aria-label="Zoom out" title="Zoom out"
+          disabled={zoomIndex === 0} onClick={() => changeZoom(zoomIndex - 1)}>−</button>
+        <button class="icon-btn pdf-zoom-reset" type="button" aria-label={`Fit to width (current zoom ${zoom}%)`}
+          title="Fit to width" onClick={() => changeZoom(0)}>{zoom}%</button>
+        <button class="icon-btn" type="button" aria-label="Zoom in" title="Zoom in"
+          disabled={zoomIndex === zoomLevels.length - 1} onClick={() => changeZoom(zoomIndex + 1)}>+</button>
+      </div>
+      <div class="pdf" ref={root} style={{ "--pdf-zoom-width": `${zoom}%` }}>
+        {noteError && <div class="annotation-error" role="status">Personal notes are unavailable in this browser.</div>}
+        {doc.pages.map((p, i) => (
+          <Page key={i} doc={doc} index={i} pdf={pdf} w={p.w} h={p.h} cssWidth={fitWidth * zoom / 100}
+            onSelect={(anchor) => { clickedAnchor.current = anchor; selectSection(anchor.sectionId); }}
+            onMenu={notes && !editor ? (next) => {
+              setMenu(next);
+              return true;
+            } : null}>
+            {byPage.has(i) && <AnnotationRail notes={byPage.get(i)!} height={p.h}
+              draftId={editor?.id} save={saveNote} closeDraft={closeDraft} />}
+          </Page>
+        ))}
+        {annotationSlot && selectedAnchor && createPortal(
+          <button class="excerpt-toggle" type="button" disabled={!notes || !!editor}
+            aria-label="Add note" title="Add note"
+            onClick={(event) => openEditor(selectedAnchor, event.currentTarget)}>
+            <NoteIcon add />
+          </button>, annotationSlot)}
+        {menu && (
+          <div class="annotation-menu" style={{ "--menu-x": `${menu.x}px`, "--menu-y": `${menu.y}px` }}>
+            <button type="button" ref={menuButton}
+              onBlur={() => setMenu(null)}
+              onKeyDown={(event) => {
+                if (event.key !== "Escape") return;
+                event.preventDefault();
+                setMenu(null);
+                menu.trigger.focus({ preventScroll: true });
+              }}
+              onClick={() => openEditor(menu.anchor, menu.trigger)}>
+              Add note
+            </button>
+          </div>
+        )}
+      </div>
+    </>
   );
 }
 
-function Page({ doc, index, pdf, w, h, children, onSelect, onMenu }: {
+function Page({ doc, index, pdf, w, h, cssWidth, children, onSelect, onMenu }: {
   doc: Doc;
   index: number;
   pdf: pdfjs.PDFDocumentProxy | null;
   w: number;
   h: number;
+  cssWidth: number;
   children: ComponentChildren;
   onSelect: (anchor: NoteAnchor) => void;
   onMenu: ((menu: AnnotationMenu) => boolean) | null;
@@ -183,32 +238,40 @@ function Page({ doc, index, pdf, w, h, children, onSelect, onMenu }: {
   const box = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const [visible, setVisible] = useState(false);
-  const renderedWidth = useRef(0);
 
   useEffect(() => {
-    const io = new IntersectionObserver(([e]) => setVisible(e.isIntersecting), { rootMargin: "800px 0px" });
+    const io = new IntersectionObserver(([e]) => setVisible(e.isIntersecting), {
+      root: box.current!.closest("main"), rootMargin: "800px 0px",
+    });
     io.observe(box.current!);
     return () => io.disconnect();
   }, []);
 
   useEffect(() => {
-    if (!visible || !pdf) return;
-    const cssWidth = box.current!.clientWidth;
-    if (Math.abs(cssWidth - renderedWidth.current) < cssWidth * 0.2) return; // already rendered at ~this size
-    let task: any;
+    const c = canvas.current!;
+    if (!visible || !pdf || !cssWidth) {
+      // Release offscreen bitmaps so zooming long documents stays within memory limits.
+      c.width = 0;
+      c.height = 0;
+      return;
+    }
+    let task: ReturnType<pdfjs.PDFPageProxy["render"]> | undefined;
     let cancelled = false;
     pdf.getPage(index + 1).then((page) => {
       if (cancelled) return;
-      const scale = (cssWidth * Math.min(window.devicePixelRatio || 1, 2)) / page.getViewport({ scale: 1 }).width;
+      const base = page.getViewport({ scale: 1 });
+      const scale = Math.min(
+        cssWidth * Math.min(window.devicePixelRatio || 1, 2) / base.width,
+        Math.sqrt(8_000_000 / (base.width * base.height)),
+      );
       const viewport = page.getViewport({ scale });
-      const c = canvas.current!;
       c.width = Math.floor(viewport.width);
       c.height = Math.floor(viewport.height);
       task = page.render({ canvas: c, viewport });
-      task.promise.then(() => { renderedWidth.current = cssWidth; }, () => {});
-    });
+      return task.promise;
+    }).catch((error) => { if (!cancelled) console.error("PDF page render failed", error); });
     return () => { cancelled = true; task?.cancel(); };
-  }, [visible, pdf]);
+  }, [visible, pdf, cssWidth, index]);
 
   const regions = data.value?.regionsByDocPage.get(`${doc.id}:${index}`) ?? [];
   const hl = highlighted.value;
