@@ -81,8 +81,8 @@ main { grid-area: main; overflow: auto; padding: 1rem; }
 .pdf-zoom button { background: var(--panel); pointer-events: auto; }
 .pdf-zoom button:disabled { cursor: default; color: var(--muted); border-color: var(--line); opacity: .65; }
 .pdf-zoom .pdf-zoom-reset { width: auto; min-width: 4rem; padding-inline: .35rem; font-variant-numeric: tabular-nums; }
-.pdf { max-width: 900px; margin: 0 auto; display: flex; flex-direction: column; gap: 1rem; }
-.page { position: relative; isolation: isolate; width: var(--pdf-zoom-width, 100%); background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.12); }
+.pdf { margin: 0 auto; display: flex; flex-direction: column; gap: 1rem; }
+.page { position: relative; isolation: isolate; width: 100%; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.12); }
 .page canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .overlay { position: absolute; border: 0; padding: 0; background: transparent; border-radius: 3px; cursor: pointer;
            transition: background .12s, box-shadow .12s; }
@@ -201,7 +201,13 @@ main { grid-area: main; overflow: auto; padding: 1rem; }
 
 /* Section annotations share the page's scroll and reserve a slim marker rail. */
 main { container-type: inline-size; }
-.pdf { max-width: calc(900px + 2.25rem); padding-inline-start: 2.25rem; }
+.pdf { --note-gutter: 2.25rem; max-width: calc(900px + var(--note-gutter)); padding-inline-start: var(--note-gutter); }
+.pdf[data-zoomed="true"] {
+  --fit-page-width: clamp(0px, var(--pdf-column-width) - var(--note-gutter), 900px);
+  width: calc(var(--fit-page-width) * var(--pdf-scale) + 2 * var(--note-gutter));
+  max-width: none;
+  padding-inline: var(--note-gutter);
+}
 .annotation-slot { display: contents; }
 .pdf .page { margin-block-end: var(--note-overflow, 0px); }
 .annotation-rail { position: absolute; inset: 0 100% 0 auto; width: 2.25rem; }
@@ -264,7 +270,7 @@ html[data-theme="dark"] .annotation-surface { background: rgb(30 41 59 / .72); }
 }
 
 @container (min-width: 630px) {
-  .pdf { --note-gutter: clamp(10.5rem, 24cqi, 17.5rem); max-width: calc(900px + var(--note-gutter)); padding-inline-start: var(--note-gutter); }
+  .pdf { --note-gutter: clamp(10.5rem, 24cqi, 17.5rem); }
   .annotation-rail { width: var(--note-gutter); }
   .annotation-card { inset-inline-end: .55rem; }
   .annotation-surface { position: relative; padding: .15rem .45rem .45rem; border: 1px solid var(--line); }

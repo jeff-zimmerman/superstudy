@@ -30,8 +30,9 @@ export function PdfView({ doc, courseId, annotationSlot }: {
   const root = useRef<HTMLDivElement>(null);
   const toolbar = useRef<HTMLDivElement>(null);
   const [zoomIndex, setZoomIndex] = useState(0);
-  const [fitWidth, setFitWidth] = useState(0);
-  const zoomAnchor = useRef<{ page: HTMLElement; x: number; y: number; viewX: number; viewY: number } | null>(null);
+  const [pageWidth, setPageWidth] = useState(0);
+  const [columnWidth, setColumnWidth] = useState(0);
+  const zoomAnchor = useRef<{ page: HTMLElement; y: number; viewY: number } | null>(null);
   const [notes, setNotes] = useState<Map<string, Annotation> | null>(null);
   const [noteError, setNoteError] = useState(false);
   const [menu, setMenu] = useState<AnnotationMenu | null>(null);
@@ -45,24 +46,29 @@ export function PdfView({ doc, courseId, annotationSlot }: {
   const zoom = zoomLevels[zoomIndex];
 
   useLayoutEffect(() => {
-    if (err || !root.current) return;
-    const observer = new ResizeObserver(([entry]) => setFitWidth(entry.contentRect.width));
-    observer.observe(root.current);
+    const documentBox = root.current;
+    if (err || !documentBox || !toolbar.current) return;
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const setWidth = entry.target === documentBox ? setPageWidth : setColumnWidth;
+        setWidth(entry.contentRect.width);
+      }
+    });
+    observer.observe(documentBox);
+    observer.observe(toolbar.current);
     return () => observer.disconnect();
   }, [err]);
 
-  /** Keep the document point just below the controls in view when zoom changes. */
+  /** Preserve the vertical reading position when zoom changes. */
   function changeZoom(nextIndex: number) {
     const scroller = root.current?.closest("main");
     if (!scroller || !toolbar.current || nextIndex === zoomIndex) return;
-    const viewX = scroller.getBoundingClientRect().left + scroller.clientWidth / 2;
     const viewY = toolbar.current.getBoundingClientRect().bottom + 12;
     for (const page of root.current!.querySelectorAll<HTMLElement>(".page")) {
       const rect = page.getBoundingClientRect();
       if (rect.bottom <= viewY || !rect.width || !rect.height) continue;
       zoomAnchor.current = {
-        page, viewX, viewY,
-        x: (viewX - rect.left) / rect.width,
+        page, viewY,
         y: (viewY - rect.top) / rect.height,
       };
       break;
@@ -77,9 +83,17 @@ export function PdfView({ doc, courseId, annotationSlot }: {
     const scroller = root.current?.closest("main");
     if (!anchor || !scroller) return;
     const rect = anchor.page.getBoundingClientRect();
-    scroller.scrollLeft += rect.left + anchor.x * rect.width - anchor.viewX;
     scroller.scrollTop += rect.top + anchor.y * rect.height - anchor.viewY;
   }, [zoom]);
+
+  useLayoutEffect(() => {
+    const documentBox = root.current;
+    const scroller = documentBox?.closest("main");
+    if (!documentBox || !scroller) return;
+
+    // The zoomed layout has equal gutters, so its midpoint is the page midpoint.
+    scroller.scrollLeft = zoom === 100 ? 0 : (scroller.scrollWidth - scroller.clientWidth) / 2;
+  }, [zoom, columnWidth, err]);
 
   useEffect(() => {
     let cancelled = false;
@@ -185,10 +199,11 @@ export function PdfView({ doc, courseId, annotationSlot }: {
         <button class="icon-btn" type="button" aria-label="Zoom in" title="Zoom in"
           disabled={zoomIndex === zoomLevels.length - 1} onClick={() => changeZoom(zoomIndex + 1)}>+</button>
       </div>
-      <div class="pdf" ref={root} style={{ "--pdf-zoom-width": `${zoom}%` }}>
+      <div class="pdf" ref={root} data-zoomed={zoom > 100}
+        style={{ "--pdf-scale": zoom / 100, "--pdf-column-width": `${columnWidth}px` }}>
         {noteError && <div class="annotation-error" role="status">Personal notes are unavailable in this browser.</div>}
         {doc.pages.map((p, i) => (
-          <Page key={i} doc={doc} index={i} pdf={pdf} w={p.w} h={p.h} cssWidth={fitWidth * zoom / 100}
+          <Page key={i} doc={doc} index={i} pdf={pdf} w={p.w} h={p.h} cssWidth={pageWidth}
             onSelect={(anchor) => { clickedAnchor.current = anchor; selectSection(anchor.sectionId); }}
             onMenu={notes && !editor ? (next) => {
               setMenu(next);
